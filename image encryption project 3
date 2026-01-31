@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""
+utils.py
+Shared helpers for image encryption/decryption.
+"""
+import os
+import base64
+import json
+import struct
+from typing import Tuple, Optional
+
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.backends import default_backend
+
+BACKEND = default_backend()
+
+def b64(e: bytes) -> str:
+    return base64.b64encode(e).decode('ascii')
+
+def ub64(s: Optional[str]) -> Optional[bytes]:
+    if s is None:
+        return None
+    return base64.b64decode(s.encode('ascii'))
+
+def derive_key(password: str, salt: Optional[bytes] = None, iterations: int = 200000, length: int = 32) -> Tuple[bytes, bytes]:
+    """
+    Derive a key from a password using PBKDF2-HMAC-SHA256.
+    If salt is None, a new random 16-byte salt is generated.
+    Returns (key, salt).
+    """
+    if salt is None:
+        salt = os.urandom(16)
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=length,
+        salt=salt,
+        iterations=iterations,
+        backend=BACKEND
+    )
+    key = kdf.derive(password.encode('utf-8'))
+    return key, salt
+
+def pack_header(header: dict) -> bytes:
+    """
+    Serialize header to JSON, and prefix with 4-byte big-endian length.
+    Format written to file: [4-byte header len][header-json bytes][ciphertext bytes...]
+    """
+    j = json.dumps(header, separators=(",", ":"), ensure_ascii=True).encode('utf-8')
+    return struct.pack(">I", len(j)) + j
+
+def unpack_header_stream(f) -> dict:
+    """
+    Read 4-byte header length then header JSON from file-like stream.
+    Returns header dict; the file pointer remains at start of ciphertext.
+    """
+    raw_len = f.read(4)
+    if len(raw_len) < 4:
+        raise ValueError("File too short or corrupt (no header length).")
+    (hlen,) = struct.unpack(">I", raw_len)
+    j = f.read(hlen)
+    if len(j) < hlen:
+        raise ValueError("File too short or corrupt (truncated header).")
+    return json.loads(j.decode('utf-8'))
